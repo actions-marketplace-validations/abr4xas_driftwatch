@@ -1,6 +1,6 @@
 {
   "name": "@abr4xas/driftwatch",
-  "version": "0.5.0",
+  "version": "1.2.0",
   "description": "Find the parts of your CLAUDE.md, AGENTS.md and skills that are no longer true",
   "keywords": [
     "claude",
@@ -56,27 +56,28 @@
     "jev:review": "node --env-file-if-exists=.env --env-file-if-exists=.env.local --experimental-strip-types scripts/jev/review.ts",
     "discovery": "node --env-file-if-exists=.env --env-file-if-exists=.env.local --experimental-strip-types scripts/discovery/cli.ts",
     "prepublishOnly": "pnpm lint && pnpm typecheck && pnpm test && pnpm build",
-    "site-data": "node --experimental-strip-types scripts/corpus/site-data.ts"
+    "site-data": "node --experimental-strip-types scripts/corpus/site-data.ts",
+    "surface": "node --experimental-strip-types scripts/release/surface.ts"
   },
   "packageManager": "pnpm@11.21.0",
   "devDependencies": {
     "@types/mdast": "^4.0.4",
-    "@types/node": "^26.5.0",
-    "ai": "^7.0.106",
-    "oxlint": "^1.82.0",
-    "prettier": "^3.9.6",
-    "tsdown": "^0.23.0",
+    "@types/node": "^26.6.6",
+    "ai": "^7.0.179",
+    "oxlint": "^1.94.0",
+    "prettier": "^3.10.1",
+    "tsdown": "^0.23.7",
     "typescript": "^7.0.2",
-    "vitest": "^5.0.0",
-    "zod": "^4.6.5"
+    "vitest": "^5.1.1",
+    "zod": "^4.6.7"
   },
   "dependencies": {
-    "ignore": "^7.0.8",
+    "ignore": "^7.0.16",
     "picocolors": "^1.1.1",
     "remark-parse": "^11.0.0",
     "tinyglobby": "^0.2.17",
     "unified": "^11.0.5",
-    "unist-util-visit": "^5.1.0",
-    "yaml": "^2.9.0"
+    "unist-util-visit": "^5.2.0",
+    "yaml": "^2.9.1"
   }
 }

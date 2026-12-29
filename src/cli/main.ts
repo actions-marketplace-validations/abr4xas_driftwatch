@@ -1,12 +1,18 @@
 import { statSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { isUserError, messageOf, notYetImplemented, UserError } from '../core/errors.ts'
+import { notYetImplemented, UserError } from '../core/errors.ts'
 import { EXIT, exitCodeFor, type ExitCode } from '../core/exit-codes.ts'
 import { readVersion } from '../core/version.ts'
 import type { RunOptions, RunResult } from '../run.ts'
+import {
+  errorReportOf,
+  renderErrorJson,
+  renderErrorText,
+  renderWarningText,
+} from '../report/error.ts'
 import type { PrettyOptions } from '../report/pretty.ts'
 import type { FixOutcome } from '../report/types.ts'
-import { parseCliArgs, type BooleanFlag, type CliArgs } from './args.ts'
+import { parseCliArgs, wantsMachineError, type BooleanFlag, type CliArgs } from './args.ts'
 import { HELP } from './help.ts'
 
 export type Io = {
@@ -18,16 +24,20 @@ export type Io = {
 }
 
 /**
- * The boolean flags the parser accepts but that do not do anything yet. This
- * list is a to-do list the test suite watches: when a ticket implements a flag,
- * it deletes it from here and the test that demanded exit 2 fails.
+ * The boolean flags the parser accepts but that do not do anything yet.
+ *
+ * **Empty since `1.0.0`, and that is the claim it makes.** It held `--strict`,
+ * implemented in ticket `02`, and `--watch`, which ticket `03` took out of the
+ * parser altogether rather than leave advertised and broken — a flag we do not
+ * have should fail the way any unknown flag fails. Nothing the tool accepts
+ * refuses to run.
+ *
+ * It is kept because that claim needs somewhere to be false: a flag added
+ * ahead of its milestone goes here, and `CONTRACT.md` records it as refused
+ * rather than as working. Exported for the same reason as `OPTIONS` — the
+ * frozen surface reads it.
  */
-const UNIMPLEMENTED_BOOLEANS: ReadonlyArray<readonly [BooleanFlag, string]> = [
-  ['watch', '--watch'],
-  // --strict only changes something once warnings exist, and warnings are
-  // tier 2, which is M5. Until then, accepting it would promise too much.
-  ['strict', '--strict'],
-]
+export const UNIMPLEMENTED_BOOLEANS: ReadonlyArray<readonly [BooleanFlag, string]> = []
 
 function assertNotYetImplemented(args: CliArgs): void {
   for (const [key, flag] of UNIMPLEMENTED_BOOLEANS) {
@@ -60,17 +70,64 @@ function prettyOptions(
   color: boolean,
   fixes: FixOutcome | undefined,
 ): PrettyOptions {
-  return { color, quiet: args.quiet, ...(fixes === undefined ? {} : { fixes }) }
+  return {
+    color,
+    quiet: args.quiet,
+    fixCommand: fixCommandFor(args),
+    ...(fixes === undefined ? {} : { fixes }),
+  }
 }
 
+/** Characters a POSIX shell reads as themselves, so the value needs no quotes. */
+const SHELL_SAFE = /^[\w@%+=:,./-]+$/u
+
+function shellQuote(value: string): string {
+  return SHELL_SAFE.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`
+}
+
+/**
+ * The `--fix` the summary suggests, carrying everything that decided which
+ * findings this run reported: the paths, the check selection and the config.
+ * Dropping any of them would apply fixes the reader never saw — the whole repo
+ * instead of one file, or a check they had just skipped.
+ */
+function fixCommandFor(args: CliArgs): string {
+  const parts = ['driftwatch', '--fix', ...args.paths.map(shellQuote)]
+  if (args.only !== undefined) parts.push('--only', shellQuote(args.only.join(',')))
+  if (args.skip !== undefined) parts.push('--skip', shellQuote(args.skip.join(',')))
+  if (!args.tier2) parts.push('--no-tier2')
+  if (args.config === false) parts.push('--no-config')
+  else if (args.config !== undefined) parts.push('--config', shellQuote(args.config))
+  return parts.join(' ')
+}
+
+/** How many missing paths the error names before it counts the rest. */
+const MAX_LISTED = 5
+
+/**
+ * Every missing path at once, not the first: somebody who mistyped two paths
+ * should not have to run the tool twice to find out about the second.
+ */
 function assertPathsExist(paths: readonly string[], cwd: string): void {
-  for (const path of paths) {
+  const missing = paths.filter((path) => {
     try {
       statSync(resolve(cwd, path))
+      return false
     } catch {
-      throw new UserError(`path does not exist: ${path}`)
+      return true
     }
+  })
+  const [first] = missing
+  if (first === undefined) return
+  if (missing.length === 1) {
+    throw new UserError(`Couldn't find ${first}.`, undefined, { reason: 'path_not_found' })
   }
+  const listed = missing.slice(0, MAX_LISTED)
+  const rest = missing.length - listed.length
+  const lines = rest > 0 ? [...listed, `and ${rest} more`] : listed
+  throw new UserError(`Couldn't find ${missing.length} paths.`, lines.join('\n'), {
+    reason: 'path_not_found',
+  })
 }
 
 /** What a format does with a result. The four of them share nothing else. */
@@ -135,7 +192,7 @@ async function audit(args: CliArgs, io: Io, cwd: string): Promise<ExitCode> {
     // A warning, in the English sense: it is not a finding, it does not touch
     // the counts, and it belongs on stderr with the other things that are not
     // the report.
-    warn: (message) => io.err(`driftwatch: ${message}\n`),
+    warn: (message) => io.err(renderWarningText(message)),
   })
   render(after, outcome)
   return exitCodeFor(after.counts, args.strict)
@@ -175,34 +232,12 @@ export async function main(argv: readonly string[], io: Io, cwd: string): Promis
       return EXIT.ok
     }
 
-    // Same shape as `--init`: it writes a file and leaves, without auditing.
-    // The second line is not decoration — until the original is deleted it is
-    // still the config the loader reaches first, so the repo is unchanged in
-    // effect and the user has to be told what is left to do.
-    if (args.migrateConfig) {
-      const [{ migrateConfig }, { findRepoRoot }] = await Promise.all([
-        import('./migrate.ts'),
-        import('../verify/repo-index.ts'),
-      ])
-      const { from, written } = await migrateConfig(findRepoRoot(cwd))
-      io.out(`wrote ${written} from ${from}\n`)
-      io.out(`  now delete ${from}: driftwatch still reads it while it is there\n`)
-      return EXIT.ok
-    }
-
     assertPathsExist(args.paths, cwd)
 
     return await audit(args, io, cwd)
   } catch (error) {
-    if (isUserError(error)) {
-      io.err(`driftwatch: ${error.message}\n`)
-      if (error.hint !== undefined) io.err(`  ${error.hint}\n`)
-      return EXIT.toolFailure
-    }
-    // A bug of ours. We say so, with the message but without dumping the stack
-    // on someone who only wanted to run a linter.
-    io.err(`driftwatch: internal failure: ${messageOf(error)}\n`)
-    io.err('  this is a driftwatch bug; report it with the command that produced it\n')
+    const report = errorReportOf(error)
+    io.err(wantsMachineError(argv) ? renderErrorJson(report) : renderErrorText(report))
     return EXIT.toolFailure
   }
 }
